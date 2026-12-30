@@ -1,0 +1,113 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "sessionsV2": {
+      "$sid": {
+        ".read": "auth !== null && data.child('ownerUid').val() === auth.uid",
+        ".write": "auth !== null && $sid.matches(/^[0-9a-f]{32}$/) && ((data.exists() && data.child('ownerUid').val() === auth.uid) || (!data.exists() && newData.child('ownerUid').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['ownerUid', 'createdAt', 'settings', 'summary']) && ((!data.exists() && newData.child('createdAt').val() === now) || (data.exists() && newData.child('ownerUid').val() === data.child('ownerUid').val() && newData.child('createdAt').val() === data.child('createdAt').val()))",
+        "ownerUid": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber()"
+        },
+        "settings": {
+          ".read": "auth !== null && root.child('sessionsV2').child($sid).child('createdAt').isNumber() && now < root.child('sessionsV2').child($sid).child('createdAt').val() + 86400000",
+          ".validate": "newData.hasChildren(['studentsCount', 'questionsCount', 'questionsList', 'seatIds', 'questionIds', 'timerMinutes', 'showProgressToAll', 'isEnded'])",
+          "studentsCount": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 100 && newData.val() % 1 === 0"
+          },
+          "questionsCount": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 100 && newData.val() % 1 === 0"
+          },
+          "timerMinutes": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 120 && newData.val() % 1 === 0"
+          },
+          "showProgressToAll": {
+            ".validate": "newData.isBoolean()"
+          },
+          "isEnded": {
+            ".validate": "newData.isBoolean()"
+          },
+          "startTime": {
+            ".validate": "newData.isNumber() && newData.val() <= now"
+          },
+          "questionsList": {
+            "$order": {
+              ".validate": "$order.matches(/^([0-9]|[1-9][0-9])$/) && newData.hasChildren(['id','label'])",
+              "id": {
+                ".validate": "newData.isString() && newData.val().matches(/^([1-9]|[1-9][0-9]|100)$/)"
+              },
+              "label": {
+                ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 200"
+              },
+              "$other": {
+                ".validate": false
+              }
+            },
+            ".validate": "newData.hasChildren()"
+          },
+          "seatIds": {
+            "$seat": {
+              ".validate": "$seat.matches(/^([1-9]|[1-9][0-9]|100)$/) && newData.val() === true"
+            },
+            ".validate": "newData.hasChildren()"
+          },
+          "questionIds": {
+            "$qid": {
+              ".validate": "$qid.matches(/^([1-9]|[1-9][0-9]|100)$/) && newData.val() === true"
+            },
+            ".validate": "newData.hasChildren()"
+          },
+          "absentUsers": {
+            "$seat": {
+              ".validate": "$seat.matches(/^([1-9]|[1-9][0-9]|100)$/) && newData.isBoolean()"
+            },
+            ".validate": "newData.hasChildren()"
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
+        "summary": {
+          ".read": "auth !== null && root.child('sessionsV2').child($sid).child('createdAt').isNumber() && now < root.child('sessionsV2').child($sid).child('createdAt').val() + 86400000 && (root.child('sessionsV2').child($sid).child('settings/showProgressToAll').val() === true || root.child('sessionsV2').child($sid).child('settings/isEnded').val() === true || (root.child('sessionsV2').child($sid).child('settings/startTime').exists() && now >= root.child('sessionsV2').child($sid).child('settings/startTime').val() + root.child('sessionsV2').child($sid).child('settings/timerMinutes').val() * 60000))",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100 && newData.val() % 1 === 0"
+        },
+        "members": {
+          "$uid": {
+            ".read": "auth !== null && root.child('sessionsV2').child($sid).child('createdAt').isNumber() && now < root.child('sessionsV2').child($sid).child('createdAt').val() + 86400000 && auth.uid === $uid",
+            ".write": "auth !== null && $uid === auth.uid && root.child('sessionsV2').child($sid).child('createdAt').isNumber() && now < root.child('sessionsV2').child($sid).child('createdAt').val() + 86400000 && root.child('sessionsV2').child($sid).child('settings/isEnded').val() !== true && (!root.child('sessionsV2').child($sid).child('settings/startTime').exists() || now < root.child('sessionsV2').child($sid).child('settings/startTime').val() + root.child('sessionsV2').child($sid).child('settings/timerMinutes').val() * 60000) && ((!data.exists() && newData.isString() && newData.parent().parent().child('seats').child(newData.val()).child('uid').val() === auth.uid && root.child('sessionsV2').child($sid).child('settings/seatIds').child(newData.val()).val() === true && root.child('sessionsV2').child($sid).child('settings/absentUsers').child(newData.val()).val() !== true) || (data.isString() && root.child('sessionsV2').child($sid).child('seats').child(data.val()).child('uid').val() === auth.uid && !newData.exists() && !newData.parent().parent().child('seats').child(data.val()).exists()))",
+            ".validate": "newData.isString() && newData.val().matches(/^([1-9]|[1-9][0-9]|100)$/)"
+          }
+        },
+        "seats": {
+          "$seat": {
+            ".read": "auth !== null && root.child('sessionsV2').child($sid).child('createdAt').isNumber() && now < root.child('sessionsV2').child($sid).child('createdAt').val() + 86400000 && data.child('uid').val() === auth.uid",
+            ".write": "auth !== null && root.child('sessionsV2').child($sid).child('createdAt').isNumber() && now < root.child('sessionsV2').child($sid).child('createdAt').val() + 86400000 && root.child('sessionsV2').child($sid).child('settings/isEnded').val() !== true && (!root.child('sessionsV2').child($sid).child('settings/startTime').exists() || now < root.child('sessionsV2').child($sid).child('settings/startTime').val() + root.child('sessionsV2').child($sid).child('settings/timerMinutes').val() * 60000) && root.child('sessionsV2').child($sid).child('settings/seatIds').child($seat).val() === true && root.child('sessionsV2').child($sid).child('settings/absentUsers').child($seat).val() !== true && ((!data.exists() && newData.child('uid').val() === auth.uid && !root.child('sessionsV2').child($sid).child('members').child(auth.uid).exists() && newData.parent().parent().child('members').child(auth.uid).val() === $seat) || (data.child('uid').val() === auth.uid && root.child('sessionsV2').child($sid).child('members').child(auth.uid).val() === $seat && ((newData.child('uid').val() === auth.uid && newData.parent().parent().child('members').child(auth.uid).val() === $seat) || (!newData.exists() && !newData.parent().parent().child('members').child(auth.uid).exists()))))",
+            ".validate": "$seat.matches(/^([1-9]|[1-9][0-9]|100)$/) && newData.hasChildren(['uid', 'sos'])",
+            "uid": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128"
+            },
+            "sos": {
+              ".validate": "newData.isBoolean()"
+            },
+            "progress": {
+              "$qid": {
+                ".validate": "$qid.matches(/^([1-9]|[1-9][0-9]|100)$/) && root.child('sessionsV2').child($sid).child('settings/questionIds').child($qid).val() === true && newData.isBoolean()"
+              },
+              ".validate": "newData.hasChildren()"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

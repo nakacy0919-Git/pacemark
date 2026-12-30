@@ -1,37 +1,37 @@
-import { useState, useEffect } from 'react';
 import { db } from '../lib/firebase';
-import { ref, onValue, update } from 'firebase/database';
-import { Check, Flame, AlertCircle, CheckCircle2, UserX } from 'lucide-react';
+import { ref, update } from 'firebase/database';
+import { sessionPath } from '../lib/session';
+import { Check, Flame, AlertCircle, CheckCircle2, UserX, RotateCcw } from 'lucide-react';
 
-export default function ProgressGrid({ sessionId }) {
-  const [sessionData, setSessionData] = useState(null);
-
-  useEffect(() => {
-    if (!sessionId) return;
-    const sessionRef = ref(db, `sessions/${sessionId}`);
-    const unsubscribe = onValue(sessionRef, (snapshot) => {
-      if (snapshot.exists()) setSessionData(snapshot.val());
-    });
-    return () => unsubscribe();
-  }, [sessionId]);
-
-  if (!sessionData || !sessionData.settings) {
-    return <div className="text-center p-10 text-slate-500 font-bold">データを読み込み中...</div>;
-  }
-
-  const { settings, progress = {}, names = {}, sos = {}, activeUsers = {}, absentUsers = {} } = sessionData;
+export default function ProgressGrid({ sessionId, sessionData, names = {} }) {
+  if (!sessionData?.settings) return <div className="text-center p-10 text-slate-500 font-bold">データを読み込み中...</div>;
+  const { settings, seats = {} } = sessionData;
+  const absentUsers = settings.absentUsers || {};
+  const claimedSeats = Object.entries(seats).filter(([, seat]) => seat?.uid);
+  const progress = Object.fromEntries(claimedSeats.map(([id, seat]) => [id, seat.progress || {}]));
+  const sos = Object.fromEntries(claimedSeats.map(([id, seat]) => [id, seat.sos === true]));
+  const activeUsers = Object.fromEntries(claimedSeats.map(([id, seat]) => [id, !!seat.uid]));
   
   const allStudents = Array.from({ length: settings.studentsCount }, (_, i) => i + 1);
   const activeStudents = allStudents.filter(id => !absentUsers[id]);
   
   // ★ 独自形式の問題リストを取得
-  const finalQuestionsList = settings.questionsList || 
-    Array.from({ length: settings.questionsCount }, (_, i) => ({ id: (i + 1).toString(), label: `Q${i + 1}` }));
+  const finalQuestionsList = Object.values(settings.questionsList);
 
   const handleRemoveStudent = async (studentId) => {
     const studentName = names[studentId] || `生徒 ${studentId}`;
     if(!window.confirm(`${studentName} さんを欠席としてリストから削除しますか？`)) return;
-    await update(ref(db, `sessions/${sessionId}/absentUsers`), { [studentId]: true });
+    try { await update(ref(db, sessionPath(sessionId) + '/settings/absentUsers'), { [studentId]: true }); } catch { alert('欠席設定を保存できませんでした。'); }
+  };
+
+  const handleResetSeat = async studentId => {
+    const uid = seats[studentId]?.uid;
+    if (!uid || !window.confirm('この番号の参加と進捗をリセットしますか？別の端末で参加し直せます。')) return;
+    try {
+      await update(ref(db, sessionPath(sessionId)), {
+        [`members/${uid}`]: null, [`seats/${studentId}`]: null
+      });
+    } catch { alert('参加を解除できませんでした。'); }
   };
 
   const totalQuestions = activeStudents.length * finalQuestionsList.length;
@@ -96,9 +96,12 @@ export default function ProgressGrid({ sessionId }) {
                         <span>{names[studentId] || `生徒 ${studentId}`}</span>
                         {isSos && <AlertCircle size={18} className="text-red-500" />}
                       </div>
+                      <div className="flex shrink-0">
+                        {isOnline && <button onClick={() => handleResetSeat(studentId)} className="text-slate-300 hover:text-blue-600 p-1 rounded-md transition-colors" title="参加を解除" aria-label={`出席番号${studentId}の参加を解除`}><RotateCcw size={16} /></button>}
                       <button onClick={() => handleRemoveStudent(studentId)} className="text-slate-300 hover:text-red-500 p-1 rounded-md transition-colors" title="欠席として削除">
                         <UserX size={16} />
                       </button>
+                      </div>
                     </div>
                   </td>
                   {finalQuestionsList.map(q => {
