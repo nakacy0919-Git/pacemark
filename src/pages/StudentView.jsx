@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { db } from '../lib/firebase';
+import { db, ensureIdentity } from '../lib/firebase';
+import { validSessionId, sessionPath } from '../lib/session';
 import { ref, onValue, update } from 'firebase/database';
 import { Check, Flame, AlertCircle, Award } from 'lucide-react'; // アイコン追加
 import CountdownTimer from '../components/CountdownTimer';
@@ -9,94 +10,119 @@ export default function StudentView() {
   const [searchParams] = useSearchParams();
   const sessionId = searchParams.get('session');
   
-  const [sessionData, setSessionData] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [uid, setUid] = useState(null);
   const [myId, setMyId] = useState('');
-  
-  // タイマーが0になったかを管理
+  const [mySeat, setMySeat] = useState({});
+  const [classProgressPercent, setClassProgressPercent] = useState(null);
+  const [error, setError] = useState('');
+  const [joining, setJoining] = useState(false);
   const [isTimeUp, setIsTimeUp] = useState(false);
 
   useEffect(() => {
-    if (!sessionId) return;
-    const sessionRef = ref(db, `sessions/${sessionId}`);
-    const unsubscribe = onValue(sessionRef, (snapshot) => {
-      if (snapshot.exists()) setSessionData(snapshot.val());
-    });
-    return () => unsubscribe();
+    if (!validSessionId(sessionId)) return;
+    let disposed = false;
+    const unsubs = [];
+    setSettings(null);
+    setUid(null);
+    setMyId('');
+    setError('');
+    const fail = () => { if (!disposed) setError('授業が見つからないか、参加期限が切れました。先生のQRコードを確認してください。'); };
+    ensureIdentity().then(userId => {
+      if (disposed) return;
+      setUid(userId);
+      const path = sessionPath(sessionId);
+      unsubs.push(onValue(ref(db, path + '/settings'), snap => setSettings(snap.val()), fail));
+      unsubs.push(onValue(ref(db, path + '/members/' + userId), snap => {
+        setMyId(snap.val() || '');
+        setMySeat({});
+      }, fail));
+    }).catch(fail);
+    return () => { disposed = true; unsubs.forEach(unsub => unsub()); };
   }, [sessionId]);
 
-  // ★ 時間の監視
   useEffect(() => {
-    if (!sessionData?.settings?.startTime) {
-      setIsTimeUp(false);
-      return;
-    }
-    const endTime = sessionData.settings.startTime + sessionData.settings.timerMinutes * 60 * 1000;
-    const checkTime = () => {
-      if (Date.now() >= endTime) {
-        setIsTimeUp(true);
-      }
-    };
+    if (!validSessionId(sessionId) || !myId || !uid) return;
+    return onValue(ref(db, sessionPath(sessionId) + '/seats/' + myId),
+      snap => setMySeat(snap.val() || {}), () => setMySeat({}));
+  }, [sessionId, myId, uid]);
+
+  useEffect(() => {
+    setIsTimeUp(false);
+    if (!settings?.startTime) return;
+    const endTime = settings.startTime + settings.timerMinutes * 60 * 1000;
+    const checkTime = () => setIsTimeUp(Date.now() >= endTime);
     checkTime();
     const interval = setInterval(checkTime, 1000);
     return () => clearInterval(interval);
-  }, [sessionData?.settings?.startTime, sessionData?.settings?.timerMinutes]);
+  }, [settings?.startTime, settings?.timerMinutes]);
 
-  const handleToggleQuestion = async (qId) => {
-    if (!sessionId || !myId) return;
-    const isCompleted = sessionData?.progress?.[myId]?.[qId] || false;
-    const updates = {};
-    updates[`sessions/${sessionId}/progress/${myId}/${qId}`] = !isCompleted;
-    await update(ref(db), updates);
+  const isLessonEnded = settings?.isEnded || isTimeUp;
+  useEffect(() => {
+    setClassProgressPercent(null);
+    if (!validSessionId(sessionId) || !uid || !(settings?.showProgressToAll || isLessonEnded)) return;
+    return onValue(ref(db, sessionPath(sessionId) + '/summary'), snap =>
+      setClassProgressPercent(snap.exists() ? snap.val() : null), () => setClassProgressPercent(null));
+  }, [sessionId, uid, settings?.showProgressToAll, isLessonEnded]);
+
+  const myProgress = mySeat.progress || {};
+  const isMySos = mySeat.sos === true;
+  const handleToggleQuestion = async qId => {
+    if (!myId || mySeat.uid !== uid || isLessonEnded || settings?.absentUsers?.[myId]) return;
+    try { await update(ref(db, sessionPath(sessionId) + '/seats/' + myId + '/progress'), { [qId]: !myProgress[qId] }); }
+    catch { alert('進捗を更新できませんでした。接続と授業の状態を確認してください。'); }
   };
-
   const handleToggleSos = async () => {
-    if (!sessionId || !myId) return;
-    const isSos = sessionData?.sos?.[myId] || false;
-    const updates = {};
-    updates[`sessions/${sessionId}/sos/${myId}`] = !isSos;
-    await update(ref(db), updates);
+    if (!myId || mySeat.uid !== uid || isLessonEnded || settings?.absentUsers?.[myId]) return;
+    try { await update(ref(db, sessionPath(sessionId) + '/seats/' + myId), { sos: !isMySos }); }
+    catch { alert('更新できませんでした。'); }
   };
-
-  const handleSelectName = async (numStr) => {
-    setMyId(numStr);
-    if (sessionId) await update(ref(db, `sessions/${sessionId}/activeUsers`), { [numStr]: true });
+  const handleSelectName = async numStr => {
+    if (!uid || joining || myId || isLessonEnded || settings?.absentUsers?.[numStr]) return;
+    setJoining(true);
+    try {
+      await update(ref(db, sessionPath(sessionId)), {
+        [`members/${uid}`]: numStr, [`seats/${numStr}`]: { uid, sos: false }
+      });
+    } catch { alert('すでに使用されている番号、または参加できない番号です。先生に確認してください。'); }
+    finally { setJoining(false); }
   };
-
   const handleChangeName = async () => {
-    if (sessionId && myId) await update(ref(db, `sessions/${sessionId}/activeUsers`), { [myId]: null });
-    setMyId('');
+    if (!myId || !uid || joining || isLessonEnded) return;
+    if (!window.confirm('現在の番号での進捗をリセットしますか？')) return;
+    setJoining(true);
+    try {
+      await update(ref(db, sessionPath(sessionId)), { [`members/${uid}`]: null, [`seats/${myId}`]: null });
+    } catch { alert('番号を変更できませんでした。'); }
+    finally { setJoining(false); }
   };
 
-  if (!sessionId) {
+  if (!validSessionId(sessionId)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-6">
-        <p className="text-slate-500 font-bold">セッションIDが見つかりません。</p>
+        <p className="text-slate-500 font-bold">この参加リンクは無効です。先生から新しいQRコードを受け取ってください。</p>
         <Link to="/" className="px-6 py-3 bg-blue-500 text-white font-bold rounded-2xl shadow-[0_4px_0_rgb(59,130,246,0.5)] hover:bg-blue-400 active:translate-y-1 active:shadow-none transition-all">トップ画面に戻る</Link>
       </div>
     );
   }
   
-  if (!sessionData || !sessionData.settings) return <div className="p-8 text-center text-slate-500 font-bold">授業データを読み込み中...</div>;
+  if (error) return <div className="p-8 text-center text-slate-500 font-bold">{error}</div>;
+  if (!settings || !uid) return <div className="p-8 text-center text-slate-500 font-bold">授業データを読み込み中...</div>;
 
-  const { settings, names = {}, progress = {}, sos = {}, absentUsers = {} } = sessionData;
-
-  const finalQuestionsList = settings.questionsList || 
-    Array.from({ length: settings.questionsCount }, (_, i) => ({ id: (i + 1).toString(), label: `問 ${i + 1}` }));
-
-  // ★ 授業終了フラグ（先生の手動終了 or 時間切れ）
-  const isLessonEnded = settings.isEnded || isTimeUp;
-
+  const absentUsers = settings.absentUsers || {};
+  const finalQuestionsList = Object.values(settings.questionsList || {});
+  if (!myId && isLessonEnded) return <div className="p-8 text-center text-slate-500 font-bold">授業は終了しました。</div>;
   if (!myId) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 font-sans">
         <div className="bg-white p-6 md:p-8 rounded-3xl shadow-sm border border-slate-100 max-w-2xl w-full text-center">
-          <h1 className="text-2xl font-extrabold text-slate-800 mb-6">自分の名前を選んでね</h1>
+          <h1 className="text-2xl font-extrabold text-slate-800 mb-6">自分の出席番号を選んでね</h1>
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3 max-h-[60vh] overflow-y-auto p-2">
             {Array.from({ length: settings.studentsCount }, (_, i) => i + 1).map(num => {
               if (absentUsers[num]) return null;
-              const studentName = names[num] || `生徒 ${num}`;
+              const studentName = `生徒 ${num}`;
               return (
-                <button key={num} onClick={() => handleSelectName(num.toString())} className="py-3 px-2 rounded-xl bg-slate-50 text-slate-600 border border-slate-200 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 active:scale-95 transition-all flex flex-col items-center justify-center gap-1">
+                <button key={num} disabled={joining} onClick={() => handleSelectName(num.toString())} className="py-3 px-2 rounded-xl bg-slate-50 text-slate-600 border border-slate-200 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 active:scale-95 transition-all flex flex-col items-center justify-center gap-1">
                   <span className="text-xs font-bold text-slate-400">{num}番</span>
                   <span className="font-extrabold truncate w-full">{studentName}</span>
                 </button>
@@ -108,21 +134,9 @@ export default function StudentView() {
     );
   }
 
-  const myName = names[myId] || `生徒 ${myId}`;
-  const myProgress = progress[myId] || {};
-  const isMySos = sos[myId] || false;
-
-  let completedQuestions = 0;
-  let activeStudentCount = 0;
-  for (let i = 1; i <= settings.studentsCount; i++) {
-    if (!absentUsers[i]) {
-      activeStudentCount++;
-      const p = progress[i] || {};
-      finalQuestionsList.forEach(q => { if (p[q.id]) completedQuestions++; });
-    }
-  }
-  const totalQuestions = activeStudentCount * finalQuestionsList.length;
-  const classProgressPercent = totalQuestions > 0 ? Math.round((completedQuestions / totalQuestions) * 100) : 0;
+  const myName = `生徒 ${myId}`;
+  if (absentUsers[myId]) return <div className="p-8 text-center text-slate-500 font-bold">先生がこの番号を欠席に設定しています。</div>;
+  if (mySeat.uid !== uid && !isLessonEnded) return <div className="p-8 text-center text-slate-500 font-bold">参加データを読み込み中...</div>;
 
   // ★ 授業終了時、操作をロックしてアナウンス画面を表示
   if (isLessonEnded) {
@@ -138,7 +152,7 @@ export default function StudentView() {
           <div className="bg-slate-50 p-6 rounded-2xl border border-slate-100">
             <p className="text-sm text-slate-400 font-bold mb-2">クラス全体のミッション達成率</p>
             <div className="text-5xl font-extrabold text-blue-500">
-              {classProgressPercent}<span className="text-3xl">%</span>
+              {classProgressPercent === null ? "集計中" : <>{classProgressPercent}<span className="text-3xl">%</span></>}
             </div>
           </div>
         </div>
@@ -157,10 +171,10 @@ export default function StudentView() {
                 <Flame size={16} className={classProgressPercent === 100 ? "text-orange-500 animate-bounce" : ""} />
                 <span>クラス全体のミッション</span>
               </div>
-              <span className="text-lg font-extrabold text-slate-700">{classProgressPercent}%</span>
+              <span className="text-lg font-extrabold text-slate-700">{classProgressPercent === null ? "集計中" : `${classProgressPercent}%`}</span>
             </div>
             <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-              <div className="h-full bg-gradient-to-r from-blue-400 to-blue-500 transition-all duration-500 ease-out" style={{ width: `${classProgressPercent}%` }}></div>
+              <div className="h-full bg-gradient-to-r from-blue-400 to-blue-500 transition-all duration-500 ease-out" style={{ width: `${classProgressPercent ?? 0}%` }}></div>
             </div>
           </div>
         )}
@@ -169,7 +183,7 @@ export default function StudentView() {
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
             <div>
               <h1 className="text-xl font-extrabold text-slate-800">{myName}</h1>
-              <button onClick={handleChangeName} className="mt-2 text-sm text-slate-400 hover:text-slate-600 font-bold underline whitespace-nowrap">名前を変える</button>
+              <button onClick={handleChangeName} className="mt-2 text-sm text-slate-400 hover:text-slate-600 font-bold underline whitespace-nowrap">番号を変更する</button>
             </div>
             <div className="flex items-center gap-4 w-full md:w-auto justify-between md:justify-end">
               <button onClick={handleToggleSos} className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold transition-all shadow-sm ${isMySos ? 'bg-red-500 text-white animate-pulse shadow-[0_4px_0_rgb(220,38,38,0.5)] active:translate-y-1 active:shadow-none' : 'bg-yellow-50 text-yellow-700 border border-yellow-200 hover:bg-yellow-100 active:scale-95'}`}>

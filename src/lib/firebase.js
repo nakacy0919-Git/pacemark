@@ -1,5 +1,6 @@
 import { initializeApp } from "firebase/app";
-import { getDatabase } from "firebase/database";
+import { getDatabase, connectDatabaseEmulator } from "firebase/database";
+import { getAuth, signInAnonymously, connectAuthEmulator } from "firebase/auth";
 
 const firebaseConfig = {
   apiKey: "AIzaSyBPzCNoGwXtxgIoyvM-xxoYqiR0_UYLphg",
@@ -12,7 +13,25 @@ const firebaseConfig = {
 };
 
 // Firebaseの初期化
-const app = initializeApp(firebaseConfig);
+// An emulator-only build never uses the production project's endpoints.
+const emulator = import.meta.env.VITE_FIREBASE_EMULATOR === '1';
+const app = initializeApp(emulator ? {
+  apiKey: 'demo-pacemark-key', authDomain: 'demo-pacemark.firebaseapp.com',
+  projectId: 'demo-pacemark', databaseURL: 'https://demo-pacemark-default-rtdb.firebaseio.com'
+} : firebaseConfig);
 
 // Realtime Databaseの機能をエクスポート（他のファイルで使えるようにする）
 export const db = getDatabase(app);
+
+const auth = getAuth(app);
+if (emulator) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectDatabaseEmulator(db, '127.0.0.1', 9000);
+}
+let signingIn;
+export async function ensureIdentity() {
+  await auth.authStateReady();
+  if (auth.currentUser) return auth.currentUser.uid;
+  if (!signingIn) signingIn = signInAnonymously(auth).finally(() => { signingIn = undefined; });
+  return (await signingIn).user.uid;
+}

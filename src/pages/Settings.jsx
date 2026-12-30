@@ -1,12 +1,14 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import CounterButton from '../components/CounterButton';
-import { db } from '../lib/firebase';
-import { ref, set } from 'firebase/database';
+import { db, ensureIdentity } from '../lib/firebase';
+import { makeSession, newSessionId, saveRoster, sessionPath } from '../lib/session';
+import { ref, set, serverTimestamp } from 'firebase/database';
 import { Trash2, Plus, Settings2, ArrowLeft } from 'lucide-react'; // ★ ArrowLeftを追加
 
 export default function Settings() {
   const [students, setStudents] = useState(40);
+  const [creating, setCreating] = useState(false);
   const [timer, setTimer] = useState(15);
   const [showProgressToAll, setShowProgressToAll] = useState(false);
   const [namesText, setNamesText] = useState('');
@@ -124,35 +126,28 @@ export default function Settings() {
       return;
     }
 
-    const sessionId = Math.floor(100000 + Math.random() * 900000).toString();
-    const namesArray = namesText.split('\n').filter(line => line.trim() !== '');
+    if (creating) return;
+    const sessionId = newSessionId();
+    const namesArray = namesText.split('\n').map(line => line.trim()).filter(Boolean);
     const namesObj = {};
     for (let i = 0; i < students; i++) {
       if (namesArray[i]) namesObj[i + 1] = namesArray[i];
     }
-    
-    const initialData = {
-      settings: {
-        studentsCount: students,
-        questionsCount: finalQuestionsList.length,
-        questionsList: finalQuestionsList,
-        timerMinutes: timer,
-        showProgressToAll: showProgressToAll,
-        startTime: null,
-        isEnded: false,
-      },
-      progress: {},
-      names: namesObj,
-      activeUsers: {},
-      absentUsers: {}
-    };
-
+    setCreating(true);
     try {
-      await set(ref(db, `sessions/${sessionId}`), initialData);
+      const uid = await ensureIdentity();
+      const initialData = makeSession(uid, {
+        studentsCount: Number(students), questionsList: finalQuestionsList,
+        timerMinutes: Number(timer), showProgressToAll
+      }, serverTimestamp());
+      await set(ref(db, sessionPath(sessionId)), initialData);
+      saveRoster(sessionId, namesObj);
       navigate(`/teacher?session=${sessionId}`);
     } catch (error) {
-      console.error("Firebase保存エラー:", error);
-      alert("授業の作成に失敗しました。");
+      console.error("授業作成エラー:", error.code || error.message);
+      alert("授業の作成に失敗しました。人数・問題数・接続を確認して、再度お試しください。");
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -189,7 +184,7 @@ export default function Settings() {
             <div className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 flex-grow flex flex-col">
               <label className="block text-slate-600 font-bold mb-3 text-center">生徒の氏名（任意）</label>
               <p className="text-[13px] text-slate-400 mb-4 text-left tracking-tight">
-                エクセル等から改行区切りで貼り付けると、上の人数も自動で連動します。
+                改行区切りで貼り付けると人数が連動します。氏名は先生の端末だけに保存し、生徒は出席番号で参加します。
               </p>
               
               <div className="mb-4 p-3 bg-slate-50 rounded-xl border border-slate-200">
@@ -269,7 +264,7 @@ export default function Settings() {
                 </div>
                 
                 <div className="flex-grow overflow-y-auto pr-2 space-y-4 mb-4">
-                  {questionGroups.map((group, index) => (
+                  {questionGroups.map(group => (
                     <div key={group.id} className="bg-slate-50 border border-slate-200 rounded-xl p-4 relative group">
                       <button 
                         onClick={() => handleRemoveGroup(group.id)} 
@@ -369,10 +364,10 @@ export default function Settings() {
 
         <div className="flex justify-center max-w-md mx-auto">
           <button 
-            onClick={handleStart} 
+            onClick={handleStart} disabled={creating}
             className="w-full py-4 rounded-2xl bg-blue-500 text-white font-bold text-lg shadow-[0_4px_0_rgb(59,130,246,0.5)] hover:bg-blue-400 hover:shadow-[0_4px_0_rgb(96,165,250,0.5)] active:translate-y-1 active:shadow-none transition-all"
           >
-            授業をスタートする
+            {creating ? "授業を作成中..." : "授業をスタートする"}
           </button>
         </div>
       </div>

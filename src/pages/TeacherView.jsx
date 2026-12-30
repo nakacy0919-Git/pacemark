@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
-import { Copy, Check, Maximize2, X, Play, SquareSquare } from 'lucide-react';
-import { db } from '../lib/firebase';
-import { ref, onValue, update } from 'firebase/database';
+import { Copy, Check, Maximize2, X, Play } from 'lucide-react';
+import { db, ensureIdentity } from '../lib/firebase';
+import { validSessionId, sessionPath, calculateProgress, loadRoster } from '../lib/session';
+import { ref, onValue, update, serverTimestamp } from 'firebase/database';
 import ProgressGrid from '../components/ProgressGrid';
 import CountdownTimer from '../components/CountdownTimer';
 
@@ -14,21 +15,37 @@ export default function TeacherView() {
 
   const [isQRModalOpen, setIsQRModalOpen] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
-  const [settings, setSettings] = useState(null);
+  const [sessionData, setSessionData] = useState(null);
+  const [error, setError] = useState('');
+  const settings = sessionData?.settings;
   
   // タイマーが0になったかを管理するステート
   const [isTimeUp, setIsTimeUp] = useState(false);
 
   useEffect(() => {
-    if (!sessionId) return;
-    const sessionRef = ref(db, `sessions/${sessionId}/settings`);
-    const unsubscribe = onValue(sessionRef, (snapshot) => {
-      if (snapshot.exists()) {
-        setSettings(snapshot.val());
-      }
-    });
-    return () => unsubscribe();
+    if (!validSessionId(sessionId)) return;
+    let disposed = false;
+    let unsubscribe;
+    setSessionData(null);
+    setError('');
+    const fail = () => { if (!disposed) setError('この授業の管理権限がありません。作成した端末・ブラウザで開いてください。'); };
+    ensureIdentity().then(() => {
+      if (disposed) return;
+      unsubscribe = onValue(ref(db, sessionPath(sessionId)), snap => {
+        if (snap.exists()) setSessionData(snap.val()); else fail();
+      }, fail);
+    }).catch(fail);
+    return () => { disposed = true; unsubscribe?.(); };
   }, [sessionId]);
+
+  const percent = sessionData ? calculateProgress(sessionData) : null;
+  useEffect(() => {
+    if (!validSessionId(sessionId) || percent === null || sessionData?.summary === percent) return;
+    const timer = setTimeout(() => {
+      update(ref(db, sessionPath(sessionId)), { summary: percent }).catch(() => {});
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [sessionId, percent, sessionData?.summary]);
 
   // ★ タイマーの時間を常に監視し、0になったら isTimeUp を true にする
   useEffect(() => {
@@ -55,30 +72,28 @@ export default function TeacherView() {
 
   const handleStartTimer = async () => {
     if (!sessionId) return;
-    await update(ref(db, `sessions/${sessionId}/settings`), {
-      startTime: Date.now()
-    });
+    try { await update(ref(db, sessionPath(sessionId) + '/settings'), { startTime: serverTimestamp() }); } catch { alert('タイマーの開始に失敗しました。'); }
   };
 
   // ★ 手動で授業を終了する処理
   const handleEndSession = async () => {
     if (!window.confirm("授業を終了しますか？\n生徒の画面がロックされ、結果発表画面に切り替わります。")) return;
     if (!sessionId) return;
-    await update(ref(db, `sessions/${sessionId}/settings`), {
-      isEnded: true
-    });
+    try { await update(ref(db, sessionPath(sessionId) + '/settings'), { isEnded: true }); } catch { alert('授業を終了できませんでした。'); }
   };
 
-  if (!sessionId) {
+  if (!validSessionId(sessionId) || error) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-6">
-        <p className="text-slate-500 font-bold">セッションIDが見つかりません。設定画面からやり直してください。</p>
+        <p className="text-slate-500 font-bold">{error || "参加リンクが古いか無効です。設定画面で新しい授業を作成してください。"}</p>
         <Link to="/" className="px-6 py-3 bg-blue-500 text-white font-bold rounded-2xl shadow-[0_4px_0_rgb(59,130,246,0.5)] hover:bg-blue-400 active:translate-y-1 active:shadow-none transition-all">
           設定画面に戻る
         </Link>
       </div>
     );
   }
+
+  if (!settings) return <div className="p-8 text-center text-slate-500 font-bold">授業を読み込み中...</div>;
 
   // ★ 「手動終了」または「タイマー切れ」のどちらかで終了状態と判定
   const isLessonEnded = settings?.isEnded || isTimeUp;
@@ -92,7 +107,7 @@ export default function TeacherView() {
           </button>
           <div className="bg-white p-6 md:p-12 rounded-3xl shadow-2xl flex flex-col items-center gap-6">
             <QRCodeSVG value={studentUrl} size={400} level="H" className="w-[70vw] max-w-[400px] h-auto" />
-            <p className="text-slate-800 text-3xl font-extrabold tracking-widest font-mono">ID: {sessionId}</p>
+            <p className="text-slate-800 text-3xl font-extrabold tracking-widest font-mono">ID: {sessionId.slice(0, 8)}…</p>
           </div>
         </div>
       )}
@@ -103,7 +118,7 @@ export default function TeacherView() {
             <div className="flex flex-col md:flex-row justify-between items-center mb-8 gap-6">
               <div className="text-center md:text-left">
                 <h1 className="text-3xl font-extrabold text-slate-800 tracking-tight">先生用ダッシュボード</h1>
-                <p className="text-slate-500 mt-2 font-medium">セッションID: <span className="text-blue-500 font-bold">{sessionId}</span></p>
+                <p className="text-slate-500 mt-2 font-medium">セッションID: <span className="text-blue-500 font-bold">{sessionId.slice(0, 8)}…</span></p>
               </div>
               
               <div className="flex items-center gap-4">
@@ -159,7 +174,7 @@ export default function TeacherView() {
             </div>
           </div>
 
-          <ProgressGrid sessionId={sessionId} />
+          <ProgressGrid sessionId={sessionId} sessionData={sessionData} names={loadRoster(sessionId)} />
         </div>
       </div>
     </>
